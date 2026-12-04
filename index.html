@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Warehouse Shipment Summary</title>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: #f4f6f8;
+      color: #202733;
+      font-family: Arial, sans-serif;
+      line-height: 1.5;
+    }
+    main { max-width: 900px; margin: 0 auto; }
+    h1 { margin: 0 0 8px; font-size: 1.8rem; }
+    h2 { margin: 24px 0 10px; font-size: 1.15rem; }
+    p { margin: 0 0 12px; }
+    .panel {
+      background: #fff;
+      border: 1px solid #dce2e8;
+      border-radius: 10px;
+      padding: 16px;
+      margin-top: 16px;
+    }
+    pre {
+      overflow-x: auto;
+      white-space: pre;
+      background: #f7f8fa;
+      border: 1px solid #e1e5ea;
+      border-radius: 7px;
+      padding: 12px;
+      font-size: 0.85rem;
+    }
+    button {
+      border: 0;
+      border-radius: 7px;
+      padding: 11px 16px;
+      margin: 8px 8px 0 0;
+      background: #175cd3;
+      color: white;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    button:disabled { background: #9aa4b2; cursor: not-allowed; }
+    #status { margin-top: 12px; font-weight: bold; }
+    #output { min-height: 70px; }
+    .hint { color: #596579; font-size: 0.9rem; }
+    @media (max-width: 600px) {
+      body { padding: 16px 10px; }
+      h1 { font-size: 1.45rem; }
+      .panel { padding: 12px; }
+      button { width: 100%; margin-right: 0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Warehouse Shipment Summary</h1>
+  <p>Run Ravi's Python program in your browser to calculate shipped revenue and order counts for each warehouse.</p>
+
+  <div class="panel">
+    <p id="status">Loading Python and project files. Please wait...</p>
+    <button id="runButton" disabled>Run the summary</button>
+    <button id="downloadButton" disabled>Download summary.txt</button>
+  </div>
+
+  <section class="panel">
+    <h2>Python code: shipment_summary.py</h2>
+    <pre id="pythonCode">Loading shipment_summary.py...</pre>
+  </section>
+
+  <section class="panel">
+    <h2>Order data: orders.csv</h2>
+    <pre id="csvData">Loading orders.csv...</pre>
+  </section>
+
+  <section class="panel">
+    <h2>Program output</h2>
+    <pre id="output">Press "Run the summary" after Python has loaded.</pre>
+  </section>
+
+  <section class="panel">
+    <h2>Expected output</h2>
+    <pre>Shipped revenue by warehouse:
+Chennai: Rs 1800
+Madurai: Rs 0
+Pune: Rs 4085
+Orders cancelled: 1
+Warehouse with most pending orders: Chennai (2)
+Total shipped revenue: Rs 5885</pre>
+    <p class="hint">The program formats revenue to two decimal places, so its live output may show values such as Rs 1800.00.</p>
+  </section>
+</main>
+
+<script>
+  let pyodide = null;
+  let pythonSource = "";
+  let csvSource = "";
+
+  const statusBox = document.getElementById("status");
+  const runButton = document.getElementById("runButton");
+  const downloadButton = document.getElementById("downloadButton");
+  const outputBox = document.getElementById("output");
+
+  // Load both project files from the same folder as this page.
+  async function loadProjectFiles() {
+    const [pythonResponse, csvResponse] = await Promise.all([
+      fetch("shipment_summary.py"),
+      fetch("orders.csv")
+    ]);
+
+    if (!pythonResponse.ok || !csvResponse.ok) {
+      throw new Error("A project file could not be found. Check that shipment_summary.py and orders.csv are beside index.html.");
+    }
+
+    pythonSource = await pythonResponse.text();
+    csvSource = await csvResponse.text();
+
+    document.getElementById("pythonCode").textContent = pythonSource;
+    document.getElementById("csvData").textContent = csvSource;
+  }
+
+  // Start Python and prepare the order data when the page loads.
+  async function startPage() {
+    try {
+      if (typeof loadPyodide !== "function") {
+        throw new Error("Python could not load. Check your internet connection and refresh the page.");
+      }
+
+      await loadProjectFiles();
+      pyodide = await loadPyodide();
+
+      // Remove empty separator lines so the supplied CSV can be read safely.
+      const cleanCsv = csvSource
+        .split(/\r?\n/)
+        .filter(line => line.trim() !== "")
+        .join("\n");
+
+      // Put orders.csv into Python's virtual file system before running the script.
+      pyodide.FS.writeFile("orders.csv", cleanCsv);
+      statusBox.textContent = "Python is ready. You can run the summary.";
+      runButton.disabled = false;
+    } catch (error) {
+      statusBox.textContent = "Could not start: " + error.message;
+      outputBox.textContent = error.message;
+    }
+  }
+
+  // Run the Python file and show everything it prints.
+  async function runSummary() {
+    runButton.disabled = true;
+    downloadButton.disabled = true;
+    outputBox.textContent = "";
+
+    try {
+      pyodide.FS.writeFile("shipment_summary.py", pythonSource);
+      let printedText = "";
+      pyodide.setStdout({
+        batched: (text) => { printedText += text + "\n"; }
+      });
+
+      await pyodide.runPythonAsync(pythonSource);
+      outputBox.textContent = printedText.trimEnd() || "The program ran but printed no output.";
+      statusBox.textContent = "Summary completed successfully.";
+      downloadButton.disabled = false;
+    } catch (error) {
+      outputBox.textContent = String(error);
+      statusBox.textContent = "Python failed while running the program.";
+    } finally {
+      runButton.disabled = false;
+    }
+  }
+
+  // Download the summary.txt file created by the Python program.
+  function downloadSummary() {
+    try {
+      const fileData = pyodide.FS.readFile("summary.txt");
+      const blob = new Blob([fileData], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "summary.txt";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      statusBox.textContent = "Could not download summary.txt: " + error.message;
+    }
+  }
+
+  runButton.addEventListener("click", runSummary);
+  downloadButton.addEventListener("click", downloadSummary);
+  window.addEventListener("load", startPage);
+</script>
+</body>
+</html>
